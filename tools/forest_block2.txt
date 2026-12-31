@@ -1,0 +1,211 @@
+        private void BuildCoastalTrees()
+        {
+            var rng = new System.Random(2026);
+            Mesh treeTrunk = ProceduralMeshes.CreateSpruceTrunkMesh();
+            Mesh foliageA = ProceduralMeshes.CreateSpruceFoliageMesh(314, false);
+            Mesh foliageB = ProceduralMeshes.CreateSpruceFoliageMesh(719, false);
+            Mesh foliageL = ProceduralMeshes.CreateSpruceFoliageMesh(1337, true);
+
+            var trunkMat = TextureBank.MakeTriplanarStatic("forest_bark", "bark", new Color(0.90f, 0.82f, 0.72f, 1f), 1.25f, 1.45f, 0f, 0.70f, 0.0f, 1.0f, 0.10f, false);
+            Material matDeep = TextureBank.MakeFoliage("pine_deep", "Textures/foliage/spruce_branch", "Textures/foliage/spruce_branch_normal",
+                new Color(0.84f, 0.96f, 0.86f, 1f), 0.30f, 0.58f, 0.26f, 1.08f, 0.15f, 0.30f);
+            Material matNatural = TextureBank.MakeFoliage("pine_natural", "Textures/foliage/fir_branch", "Textures/foliage/fir_branch_normal",
+                new Color(1.00f, 1.05f, 0.94f, 1f), 0.30f, 0.66f, 0.28f, 1.08f, 0.16f, 0.30f);
+            Material matSunlit = TextureBank.MakeFoliage("pine_sunlit", "Textures/foliage/spruce_branch", "Textures/foliage/spruce_branch_normal",
+                new Color(1.13f, 1.10f, 0.88f, 1f), 0.30f, 0.68f, 0.22f, 1.05f, 0.17f, 0.28f);
+            Material[] mats = { matDeep, matNatural, matSunlit };
+
+            var buckets = new Dictionary<string, List<Matrix4x4>>();
+            var trunkBuckets = new Dictionary<string, List<Matrix4x4>>();
+            float cellSize = 90f;
+            // Very high forest density: small chart ~5,200 trees; 4.8 km open chart ~14,000 trees.
+            int targetTrees = IsLargeMap ? 14000 : 5200;
+            int placed = 0;
+
+            // Sample candidates directly around every island (efficient & guarantees dense island coverage)
+            int nIsl = _activeIslands.Length;
+            float[] area = new float[nIsl];
+            float areaSum = 0f;
+            for (int i = 0; i < nIsl; i++)
+            {
+                area[i] = _activeIslands[i].Rx * _activeIslands[i].Rz;
+                areaSum += area[i];
+            }
+
+            for (int isl = 0; isl < nIsl && placed < targetTrees; isl++)
+            {
+                Landmass m = _activeIslands[isl];
+                int quota = Mathf.Max(12, Mathf.RoundToInt(targetTrees * (area[isl] / areaSum) * 1.15f));
+                // Skip tiny satellite islets getting too many trees; moderate for very large unplayable outskirts
+                if (m.Rx < 26f) quota = Mathf.Min(quota, 90);
+                int got = 0;
+                int attempts = quota * 14;
+                for (int a = 0; a < attempts && got < quota && placed < targetTrees; a++)
+                {
+                    float ang = (float)rng.NextDouble() * 6.2831853f;
+                    float rr = Mathf.Pow((float)rng.NextDouble(), 0.62f) * 1.22f;
+                    float x = m.X + Mathf.Cos(ang) * rr * m.Rx;
+                    float z = m.Z + Mathf.Sin(ang) * rr * m.Rz;
+                    if (x < -WorldHalf + 14f || x > WorldHalf - 14f || z < -WorldHalf + 14f || z > WorldHalf - 14f) continue;
+                    float h = GetTerrainHeight(x, z);
+                    if (h < 2.7f || h > 38f) continue;
+                    if (Vector2.Distance(new Vector2(x, z), ActiveLighthousePos) < 16.5f) continue;
+                    if (Vector2.Distance(new Vector2(x, z), ActivePierOrigin) < 16f) continue;
+                    if (Vector2.Distance(new Vector2(x, z), ActiveDropoffPos) < 28f) continue;
+
+                    float sx = Mathf.Abs(GetTerrainHeight(x + 2.2f, z) - h);
+                    float sz = Mathf.Abs(GetTerrainHeight(x, z + 2.2f) - h);
+                    if (sx > 3.1f || sz > 3.1f) continue;
+
+                    float dens = NoiseMath.Fbm2(x * 0.016f + 9.3f, z * 0.016f - 4.1f, 3);
+                    float edge = Mathf.Clamp01((h - 2.7f) / 3.0f);
+                    float accept = Mathf.Clamp01((dens - 0.16f) * 4.4f) * (0.62f + 0.38f * edge);
+                    if (rng.NextDouble() > accept) continue;
+
+                    float sc = 0.60f + (float)rng.NextDouble() * 0.90f;
+                    if (rng.NextDouble() < 0.16f) sc *= 0.68f;
+                    float yaw = (float)(rng.NextDouble() * 360f);
+                    float tilt = ((float)rng.NextDouble() - 0.5f) * 3.6f;
+                    Quaternion rot = Quaternion.Euler(tilt, yaw, tilt * 0.6f);
+                    Vector3 pos = new Vector3(x, h - 0.30f, z);
+                    bool detailed = rng.NextDouble() < (IsLargeMap ? 0.10 : 0.24);
+                    int variant = detailed ? (placed % 2) : 2;
+                    float useSc = variant == 2 ? sc * 1.14f : sc;
+                    var mat4 = Matrix4x4.TRS(pos, rot, Vector3.one * useSc);
+                    int tint;
+                    double tr = rng.NextDouble();
+                    if (h > 17f && tr < 0.42) tint = 2;
+                    else if (tr < 0.36) tint = 1;
+                    else if (tr < 0.68) tint = 0;
+                    else tint = 2;
+
+                    string cell = CellKey(x, z, cellSize);
+                    string key = cell + "_" + variant + "_" + tint;
+                    if (!buckets.TryGetValue(key, out var list)) { list = new List<Matrix4x4>(); buckets[key] = list; }
+                    list.Add(mat4);
+                    if (!trunkBuckets.TryGetValue(cell, out var tlist)) { tlist = new List<Matrix4x4>(); trunkBuckets[cell] = tlist; }
+                    tlist.Add(Matrix4x4.TRS(pos, rot, Vector3.one * sc));
+                    placed++;
+                    got++;
+                }
+            }
+
+            foreach (var kv in buckets)
+            {
+                string[] parts = kv.Key.Split('_');
+                int variant = int.Parse(parts[1]);
+                int tint = int.Parse(parts[2]);
+                Mesh mesh = variant == 0 ? foliageA : (variant == 1 ? foliageB : foliageL);
+                float maxDist = variant == 2 ? (IsLargeMap ? 560f : 520f) : (IsLargeMap ? 240f : 260f);
+                SpawnChunk(transform, $"Spruce_{variant}_{tint}_{parts[0]}_{parts[3]}", mesh, kv.Value, mats[tint], maxDist, true);
+            }
+            foreach (var kv in trunkBuckets)
+            {
+                SpawnChunk(transform, "SpruceTrunks_" + kv.Key, treeTrunk, kv.Value, trunkMat, 190f, true);
+            }
+        }
+
+        private void BuildUndergrowth()
+        {
+            var rng = new System.Random(4411);
+            Mesh grassMesh = ProceduralMeshes.CreateGrassTuftMesh();
+            Mesh shrubMesh = ProceduralMeshes.CreateShrubMesh();
+
+            Material grassMatA = TextureBank.MakeFoliage("undergrowth_grass_a", "Textures/foliage/grass_tuft", "Textures/foliage/grass_tuft_normal",
+                new Color(0.98f, 1.06f, 0.88f, 1f), 0.28f, 0.72f, 0.20f, 0.85f, 0.12f, 0.32f);
+            Material grassMatB = TextureBank.MakeFoliage("undergrowth_grass_b", "Textures/foliage/grass_tuft", "Textures/foliage/grass_tuft_normal",
+                new Color(1.12f, 1.08f, 0.86f, 1f), 0.28f, 0.72f, 0.20f, 0.85f, 0.12f, 0.32f);
+            Material shrubMatA = TextureBank.MakeFoliage("undergrowth_shrub_a", "Textures/foliage/shrub_branch", "Textures/foliage/shrub_branch_normal",
+                new Color(0.92f, 1.02f, 0.84f, 1f), 0.30f, 0.62f, 0.18f, 0.95f, 0.15f, 0.30f);
+            Material shrubMatB = TextureBank.MakeFoliage("undergrowth_shrub_b", "Textures/foliage/shrub_branch", "Textures/foliage/shrub_branch_normal",
+                new Color(1.08f, 1.05f, 0.88f, 1f), 0.30f, 0.62f, 0.18f, 0.95f, 0.15f, 0.30f);
+
+            var grassBuckets = new Dictionary<string, List<Matrix4x4>>();
+            var shrubBuckets = new Dictionary<string, List<Matrix4x4>>();
+            int targetGrass = IsLargeMap ? 11000 : 2600;
+            int targetShrub = IsLargeMap ? 5200 : 1200;
+            int grassCount = 0, shrubCount = 0;
+
+            int nIsl = _activeIslands.Length;
+            float areaSum = 0f;
+            float[] area = new float[nIsl];
+            for (int i = 0; i < nIsl; i++) { area[i] = _activeIslands[i].Rx * _activeIslands[i].Rz; areaSum += area[i]; }
+
+            for (int isl = 0; isl < nIsl && grassCount < targetGrass; isl++)
+            {
+                Landmass m = _activeIslands[isl];
+                if (m.Peak < 4f) continue;
+                int quota = Mathf.Max(20, Mathf.RoundToInt(targetGrass * (area[isl] / areaSum) * 1.1f));
+                int got = 0;
+                for (int a = 0; a < quota * 10 && got < quota && grassCount < targetGrass; a++)
+                {
+                    float ang = (float)rng.NextDouble() * 6.2831853f;
+                    float rr = Mathf.Pow((float)rng.NextDouble(), 0.60f) * 1.22f;
+                    float x = m.X + Mathf.Cos(ang) * rr * m.Rx;
+                    float z = m.Z + Mathf.Sin(ang) * rr * m.Rz;
+                    if (Mathf.Abs(x) > WorldHalf - 16f || Mathf.Abs(z) > WorldHalf - 16f) continue;
+                    float h = GetTerrainHeight(x, z);
+                    if (h < 2.3f || h > 28.5f) continue;
+                    if (Vector2.Distance(new Vector2(x, z), ActiveLighthousePos) < 12.5f) continue;
+                    if (Vector2.Distance(new Vector2(x, z), ActivePierOrigin) < 11.5f) continue;
+                    if (Vector2.Distance(new Vector2(x, z), ActiveDropoffPos) < 23f) continue;
+                    if (Mathf.Abs(GetTerrainHeight(x + 1.5f, z) - h) > 2.0f || Mathf.Abs(GetTerrainHeight(x, z + 1.5f) - h) > 2.0f) continue;
+                    float dens = NoiseMath.Fbm2(x * 0.05f + 2f, z * 0.05f + 8f, 3);
+                    if (rng.NextDouble() > 0.42f + dens * 0.85f) continue;
+                    float sc = 0.80f + (float)rng.NextDouble() * 1.05f;
+                    float yaw = (float)(rng.NextDouble() * 360f);
+                    var mat4 = Matrix4x4.TRS(new Vector3(x, h - 0.10f, z), Quaternion.Euler((float)(rng.NextDouble() - 0.5) * 10f, yaw, 0f), Vector3.one * sc);
+                    int matIdx = grassCount & 1;
+                    string key = CellKey(x, z, 55f) + "_" + matIdx;
+                    if (!grassBuckets.TryGetValue(key, out var list)) { list = new List<Matrix4x4>(); grassBuckets[key] = list; }
+                    list.Add(mat4);
+                    grassCount++; got++;
+                }
+            }
+
+            for (int isl = 0; isl < nIsl && shrubCount < targetShrub; isl++)
+            {
+                Landmass m = _activeIslands[isl];
+                if (m.Peak < 5f) continue;
+                int quota = Mathf.Max(10, Mathf.RoundToInt(targetShrub * (area[isl] / areaSum) * 1.1f));
+                int got = 0;
+                for (int a = 0; a < quota * 10 && got < quota && shrubCount < targetShrub; a++)
+                {
+                    float ang = (float)rng.NextDouble() * 6.2831853f;
+                    float rr = Mathf.Pow((float)rng.NextDouble(), 0.62f) * 1.20f;
+                    float x = m.X + Mathf.Cos(ang) * rr * m.Rx;
+                    float z = m.Z + Mathf.Sin(ang) * rr * m.Rz;
+                    if (Mathf.Abs(x) > WorldHalf - 16f || Mathf.Abs(z) > WorldHalf - 16f) continue;
+                    float h = GetTerrainHeight(x, z);
+                    if (h < 3.2f || h > 27f) continue;
+                    if (Vector2.Distance(new Vector2(x, z), ActiveLighthousePos) < 14f) continue;
+                    if (Vector2.Distance(new Vector2(x, z), ActivePierOrigin) < 14f) continue;
+                    if (Vector2.Distance(new Vector2(x, z), ActiveDropoffPos) < 25f) continue;
+                    if (Mathf.Abs(GetTerrainHeight(x + 1.8f, z) - h) > 2.5f || Mathf.Abs(GetTerrainHeight(x, z + 1.8f) - h) > 2.5f) continue;
+                    float dens = NoiseMath.Fbm2(x * 0.03f + 4f, z * 0.03f - 7f, 3);
+                    if (rng.NextDouble() > Mathf.Clamp01((dens - 0.22f) * 2.6f)) continue;
+                    float sc = 0.68f + (float)rng.NextDouble() * 1.15f;
+                    float yaw = (float)(rng.NextDouble() * 360f);
+                    var mat4 = Matrix4x4.TRS(new Vector3(x, h - 0.12f, z), Quaternion.Euler(0f, yaw, 0f), new Vector3(sc, sc * (0.8f + (float)rng.NextDouble() * 0.35f), sc));
+                    int matIdx = shrubCount & 1;
+                    string key = CellKey(x, z, 75f) + "_" + matIdx;
+                    if (!shrubBuckets.TryGetValue(key, out var list)) { list = new List<Matrix4x4>(); shrubBuckets[key] = list; }
+                    list.Add(mat4);
+                    shrubCount++; got++;
+                }
+            }
+
+            foreach (var kv in grassBuckets)
+            {
+                string[] parts = kv.Key.Split('_');
+                int matIdx = int.Parse(parts[2]);
+                SpawnChunk(transform, "Grass_" + kv.Key, grassMesh, kv.Value, matIdx == 0 ? grassMatA : grassMatB, 105f, false);
+            }
+            foreach (var kv in shrubBuckets)
+            {
+                string[] parts = kv.Key.Split('_');
+                int matIdx = int.Parse(parts[2]);
+                SpawnChunk(transform, "Shrub_" + kv.Key, shrubMesh, kv.Value, matIdx == 0 ? shrubMatA : shrubMatB, 210f, true);
+            }
+        }
+

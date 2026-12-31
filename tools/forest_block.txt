@@ -1,0 +1,225 @@
+        private void SpawnChunk(Transform parent, string name, Mesh mesh, List<Matrix4x4> mats, Material mat, float maxDist, bool castShadow)
+        {
+            if (mats == null || mats.Count == 0) return;
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var combined = ProceduralMeshes.CombineInstances(mesh, mats);
+            go.AddComponent<MeshFilter>().sharedMesh = combined;
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+            mr.shadowCastingMode = castShadow ? UnityEngine.Rendering.ShadowCastingMode.On : UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = true;
+            _cullChunks.Add(new CullChunk
+            {
+                Go = go,
+                R = mr,
+                Bounds = combined.bounds,
+                MaxDist = maxDist,
+                CastShadow = castShadow
+            });
+        }
+
+        private static string CellKey(float x, float z, float cell)
+        {
+            int ix = Mathf.FloorToInt(x / cell);
+            int iz = Mathf.FloorToInt(z / cell);
+            return ix + "_" + iz;
+        }
+
+        /// <summary>
+        /// Dense North Sea spruce forest with spatial grid chunking for aggressive view-frustum & distance culling:
+        /// only chunks in front of the camera and within range are rendered (behind-camera chunks are disabled).
+        /// Small chart: ~2,900 trees. Large exploration chart: ~5,200 trees. Plus shrubs and grass tufts.
+        /// </summary>
+        private void BuildCoastalTrees()
+        {
+            var rng = new System.Random(2026);
+            Mesh treeTrunk = ProceduralMeshes.CreateSpruceTrunkMesh();
+            Mesh foliageA = ProceduralMeshes.CreateSpruceFoliageMesh(314, false);
+            Mesh foliageB = ProceduralMeshes.CreateSpruceFoliageMesh(719, false);
+            Mesh foliageL = ProceduralMeshes.CreateSpruceFoliageMesh(1337, true);
+
+            var trunkMat = TextureBank.MakeTriplanarStatic("forest_bark", "bark", new Color(0.90f, 0.82f, 0.72f, 1f), 1.25f, 1.45f, 0f, 0.70f, 0.0f, 1.0f, 0.10f, false);
+            Material matDeep = TextureBank.MakeFoliage("pine_deep", "Textures/foliage/spruce_branch", "Textures/foliage/spruce_branch_normal",
+                new Color(0.84f, 0.96f, 0.86f, 1f), 0.30f, 0.58f, 0.26f, 1.08f, 0.15f, 0.30f);
+            Material matNatural = TextureBank.MakeFoliage("pine_natural", "Textures/foliage/fir_branch", "Textures/foliage/fir_branch_normal",
+                new Color(1.00f, 1.05f, 0.94f, 1f), 0.30f, 0.66f, 0.28f, 1.08f, 0.16f, 0.30f);
+            Material matSunlit = TextureBank.MakeFoliage("pine_sunlit", "Textures/foliage/spruce_branch", "Textures/foliage/spruce_branch_normal",
+                new Color(1.13f, 1.10f, 0.88f, 1f), 0.30f, 0.68f, 0.22f, 1.05f, 0.17f, 0.28f);
+            Material[] mats = { matDeep, matNatural, matSunlit };
+
+            // Per-cell buckets: key = cell + variant + tint
+            var buckets = new Dictionary<string, List<Matrix4x4>>();
+            var trunkBuckets = new Dictionary<string, List<Matrix4x4>>();
+            float cellSize = 120f;
+            int placed = 0;
+            int targetTrees = IsLargeMap ? 5200 : 2900;
+            int maxAttempts = IsLargeMap ? 210000 : 52000;
+            float lim = WorldHalf - 24f;
+
+            for (int attempt = 0; attempt < maxAttempts && placed < targetTrees; attempt++)
+            {
+                float x = (float)(rng.NextDouble() * lim * 2f - lim);
+                float z = (float)(rng.NextDouble() * lim * 2f - lim);
+                float h = GetTerrainHeight(x, z);
+                if (h < 2.9f || h > 36f) continue;
+                if (Vector2.Distance(new Vector2(x, z), ActiveLighthousePos) < 17.0f) continue;
+                if (Vector2.Distance(new Vector2(x, z), ActivePierOrigin) < 16.5f) continue;
+                if (Vector2.Distance(new Vector2(x, z), ActiveDropoffPos) < 29f) continue;
+
+                float sx = Mathf.Abs(GetTerrainHeight(x + 2.2f, z) - h);
+                float sz = Mathf.Abs(GetTerrainHeight(x, z + 2.2f) - h);
+                if (sx > 2.9f || sz > 2.9f) continue;
+
+                // Dense old-growth conifer blanket with narrow natural clearings & meadow breaks
+                float dens = NoiseMath.Fbm2(x * 0.016f + 9.3f, z * 0.016f - 4.1f, 3);
+                float edge = Mathf.Clamp01((h - 2.9f) / 4.2f);
+                float accept = Mathf.Clamp01((dens - 0.19f) * 3.8f) * (0.58f + 0.42f * edge);
+                if (rng.NextDouble() > accept) continue;
+
+                float sc = 0.62f + (float)rng.NextDouble() * 0.86f;
+                if (rng.NextDouble() < 0.17f) sc *= 0.70f;
+                float yaw = (float)(rng.NextDouble() * 360f);
+                float tilt = ((float)rng.NextDouble() - 0.5f) * 3.6f;
+                Quaternion rot = Quaternion.Euler(tilt, yaw, tilt * 0.6f);
+                Vector3 pos = new Vector3(x, h - 0.30f, z);
+                bool detailed = rng.NextDouble() < 0.20;
+                int variant = detailed ? (placed % 2) : 2;
+                float useSc = variant == 2 ? sc * 1.12f : sc;
+                var m = Matrix4x4.TRS(pos, rot, Vector3.one * useSc);
+                int tint;
+                double tr = rng.NextDouble();
+                if (h > 17f && tr < 0.42) tint = 2;
+                else if (tr < 0.36) tint = 1;
+                else if (tr < 0.68) tint = 0;
+                else tint = 2;
+
+                string cell = CellKey(x, z, cellSize);
+                string key = cell + "_" + variant + "_" + tint;
+                if (!buckets.TryGetValue(key, out var list)) { list = new List<Matrix4x4>(); buckets[key] = list; }
+                list.Add(m);
+                if (!trunkBuckets.TryGetValue(cell, out var tlist)) { tlist = new List<Matrix4x4>(); trunkBuckets[cell] = tlist; }
+                tlist.Add(Matrix4x4.TRS(pos, rot, Vector3.one * sc));
+                placed++;
+            }
+
+            foreach (var kv in buckets)
+            {
+                string[] parts = kv.Key.Split('_');
+                int variant = int.Parse(parts[1]);
+                int tint = int.Parse(parts[2]);
+                Mesh mesh = variant == 0 ? foliageA : (variant == 1 ? foliageB : foliageL);
+                float maxDist = variant == 2 ? (IsLargeMap ? 760f : 620f) : (IsLargeMap ? 340f : 300f);
+                SpawnChunk(transform, $"Spruce_{variant}_{tint}_{parts[0]}_{parts[3]}", mesh, kv.Value, mats[tint], maxDist, true);
+            }
+            foreach (var kv in trunkBuckets)
+            {
+                SpawnChunk(transform, "SpruceTrunks_" + kv.Key, treeTrunk, kv.Value, trunkMat, 240f, true);
+            }
+        }
+
+        private void BuildUndergrowth()
+        {
+            var rng = new System.Random(4411);
+            Mesh grassMesh = ProceduralMeshes.CreateGrassTuftMesh();
+            Mesh shrubMesh = ProceduralMeshes.CreateShrubMesh();
+
+            Material grassMatA = TextureBank.MakeFoliage("undergrowth_grass_a", "Textures/foliage/grass_tuft", "Textures/foliage/grass_tuft_normal",
+                new Color(0.98f, 1.06f, 0.88f, 1f), 0.28f, 0.72f, 0.20f, 0.85f, 0.12f, 0.32f);
+            Material grassMatB = TextureBank.MakeFoliage("undergrowth_grass_b", "Textures/foliage/grass_tuft", "Textures/foliage/grass_tuft_normal",
+                new Color(1.12f, 1.08f, 0.86f, 1f), 0.28f, 0.72f, 0.20f, 0.85f, 0.12f, 0.32f);
+            Material shrubMatA = TextureBank.MakeFoliage("undergrowth_shrub_a", "Textures/foliage/shrub_branch", "Textures/foliage/shrub_branch_normal",
+                new Color(0.92f, 1.02f, 0.84f, 1f), 0.30f, 0.62f, 0.18f, 0.95f, 0.15f, 0.30f);
+            Material shrubMatB = TextureBank.MakeFoliage("undergrowth_shrub_b", "Textures/foliage/shrub_branch", "Textures/foliage/shrub_branch_normal",
+                new Color(1.08f, 1.05f, 0.88f, 1f), 0.30f, 0.62f, 0.18f, 0.95f, 0.15f, 0.30f);
+
+            var grassBuckets = new Dictionary<string, List<Matrix4x4>>();
+            var shrubBuckets = new Dictionary<string, List<Matrix4x4>>();
+            float lim = WorldHalf - 22f;
+            int targetGrass = IsLargeMap ? 4200 : 1800;
+            int targetShrub = IsLargeMap ? 1900 : 800;
+            int grassCount = 0, shrubCount = 0;
+
+            for (int attempt = 0; attempt < (IsLargeMap ? 150000 : 26000) && grassCount < targetGrass; attempt++)
+            {
+                float x = (float)(rng.NextDouble() * lim * 2f - lim);
+                float z = (float)(rng.NextDouble() * lim * 2f - lim);
+                float h = GetTerrainHeight(x, z);
+                if (h < 2.5f || h > 28f) continue;
+                if (Vector2.Distance(new Vector2(x, z), ActiveLighthousePos) < 13f) continue;
+                if (Vector2.Distance(new Vector2(x, z), ActivePierOrigin) < 12f) continue;
+                if (Vector2.Distance(new Vector2(x, z), ActiveDropoffPos) < 24f) continue;
+                if (Mathf.Abs(GetTerrainHeight(x + 1.5f, z) - h) > 1.8f || Mathf.Abs(GetTerrainHeight(x, z + 1.5f) - h) > 1.8f) continue;
+                float dens = NoiseMath.Fbm2(x * 0.05f + 2f, z * 0.05f + 8f, 3);
+                if (rng.NextDouble() > 0.40f + dens * 0.85f) continue;
+                float sc = 0.78f + (float)rng.NextDouble() * 1.0f;
+                float yaw = (float)(rng.NextDouble() * 360f);
+                var m = Matrix4x4.TRS(new Vector3(x, h - 0.10f, z), Quaternion.Euler((float)(rng.NextDouble() - 0.5) * 10f, yaw, 0f), Vector3.one * sc);
+                int matIdx = grassCount & 1;
+                string key = CellKey(x, z, 60f) + "_" + matIdx;
+                if (!grassBuckets.TryGetValue(key, out var list)) { list = new List<Matrix4x4>(); grassBuckets[key] = list; }
+                list.Add(m);
+                grassCount++;
+            }
+
+            for (int attempt = 0; attempt < (IsLargeMap ? 120000 : 22000) && shrubCount < targetShrub; attempt++)
+            {
+                float x = (float)(rng.NextDouble() * lim * 2f - lim);
+                float z = (float)(rng.NextDouble() * lim * 2f - lim);
+                float h = GetTerrainHeight(x, z);
+                if (h < 3.3f || h > 27f) continue;
+                if (Vector2.Distance(new Vector2(x, z), ActiveLighthousePos) < 15f) continue;
+                if (Vector2.Distance(new Vector2(x, z), ActivePierOrigin) < 15f) continue;
+                if (Vector2.Distance(new Vector2(x, z), ActiveDropoffPos) < 26f) continue;
+                if (Mathf.Abs(GetTerrainHeight(x + 1.8f, z) - h) > 2.3f || Mathf.Abs(GetTerrainHeight(x, z + 1.8f) - h) > 2.3f) continue;
+                float dens = NoiseMath.Fbm2(x * 0.03f + 4f, z * 0.03f - 7f, 3);
+                if (rng.NextDouble() > Mathf.Clamp01((dens - 0.26f) * 2.4f)) continue;
+                float sc = 0.68f + (float)rng.NextDouble() * 1.1f;
+                float yaw = (float)(rng.NextDouble() * 360f);
+                var m = Matrix4x4.TRS(new Vector3(x, h - 0.12f, z), Quaternion.Euler(0f, yaw, 0f), new Vector3(sc, sc * (0.8f + (float)rng.NextDouble() * 0.35f), sc));
+                int matIdx = shrubCount & 1;
+                string key = CellKey(x, z, 85f) + "_" + matIdx;
+                if (!shrubBuckets.TryGetValue(key, out var list)) { list = new List<Matrix4x4>(); shrubBuckets[key] = list; }
+                list.Add(m);
+                shrubCount++;
+            }
+
+            foreach (var kv in grassBuckets)
+            {
+                string[] parts = kv.Key.Split('_');
+                int matIdx = int.Parse(parts[2]);
+                SpawnChunk(transform, "Grass_" + kv.Key, grassMesh, kv.Value, matIdx == 0 ? grassMatA : grassMatB, 125f, false);
+            }
+            foreach (var kv in shrubBuckets)
+            {
+                string[] parts = kv.Key.Split('_');
+                int matIdx = int.Parse(parts[2]);
+                SpawnChunk(transform, "Shrub_" + kv.Key, shrubMesh, kv.Value, matIdx == 0 ? shrubMatA : shrubMatB, 250f, true);
+            }
+        }
+
+        /// <summary>Frustum + distance culling for all spatially-chunked forest / undergrowth meshes.
+        /// Chunks behind the camera or beyond their max draw distance are disabled entirely.</summary>
+        private void UpdateChunkCulling()
+        {
+            if (_cullChunks.Count == 0) return;
+            if (_cullCam == null) _cullCam = Camera.main;
+            if (_cullCam == null) return;
+            GeometryUtility.CalculateFrustumPlanes(_cullCam, _frustumPlanes);
+            Vector3 cp = _cullCam.transform.position;
+            for (int i = 0; i < _cullChunks.Count; i++)
+            {
+                var c = _cullChunks[i];
+                if (c.Go == null) continue;
+                float dist = Vector3.Distance(cp, c.Bounds.center) - c.Bounds.extents.magnitude;
+                bool vis;
+                if (dist > c.MaxDist) vis = false;
+                else vis = GeometryUtility.TestPlanesAABB(_frustumPlanes, c.Bounds);
+                if (c.R.enabled != vis) c.R.enabled = vis;
+                if (vis && c.CastShadow)
+                {
+                    var want = dist < 130f ? UnityEngine.Rendering.ShadowCastingMode.On : UnityEngine.Rendering.ShadowCastingMode.Off;
+                    if (c.R.shadowCastingMode != want) c.R.shadowCastingMode = want;
+                }
+            }
+        }
