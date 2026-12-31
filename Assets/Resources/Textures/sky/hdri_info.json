@@ -1,0 +1,38 @@
+{
+  "sky_dawn.hdr": {
+    "width": 4096,
+    "height": 2048,
+    "sun_az_deg": 34.5,
+    "sun_el_deg": 8.4,
+    "sun_luminance": 8.3,
+    "avg_sky_rgb": [
+      1.05,
+      1.13,
+      1.39
+    ]
+  },
+  "sky_fog.hdr": {
+    "width": 4096,
+    "height": 2048,
+    "sun_az_deg": 29.5,
+    "sun_el_deg": 23.2,
+    "sun_luminance": 5.9,
+    "avg_sky_rgb": [
+      1.12,
+      1.22,
+      1.44
+    ]
+  },
+  "sky_storm.hdr": {
+    "width": 4096,
+    "height": 2048,
+    "sun_az_deg": 35.9,
+    "sun_el_deg": 14.1,
+    "sun_luminance": 55042.5,
+    "avg_sky_rgb": [
+      1.36,
+      1.29,
+      1.33
+    ]
+  }
+}
