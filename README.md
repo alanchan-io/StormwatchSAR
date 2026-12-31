@@ -2,7 +2,7 @@
 
 Unity 6 (6000.6.3f1) URP 擬真海洋搜救與大航海探索遊戲。所有場景、HUD、海洋、天氣、船隻、燈塔、島嶼與音效均在執行時由 C# 程序化生成，無需手動配置場景。
 
-> **下載一鍵遊玩（單一 EXE）**：見 [Releases](../../releases) — `StormwatchSAR_OneFile.exe`（約 866 MB，雙擊後自動解壓到 `%LOCALAPPDATA%\StormwatchSAR\` 並啟動，無需安裝 Unity）。
+> **下載一鍵遊玩（單一 EXE）**：見 [Releases](https://github.com/alanchan-io/StormwatchSAR/releases/tag/v1.0) — [StormwatchSAR_OneFile.exe](https://github.com/alanchan-io/StormwatchSAR/releases/download/v1.0/StormwatchSAR_OneFile.exe)（約 867 MiB／908.7 MB，雙擊後自動解壓到 `%LOCALAPPDATA%\StormwatchSAR\payload_v33\` 並啟動，無需安裝 Unity）。
 
 ![大航海圖航行](docs/screenshots/02_bigmap_sailing.jpg)
 
